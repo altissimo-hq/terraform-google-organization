@@ -1,3 +1,40 @@
+# Altissimo - Google Cloud Organization (Terraform Module)
+
+The repo contains a terraform module for setting up an existing Google Cloud organization: its organization IAM policy, Cloud Identity groups, top-level folders, a set of shared projects and, optionally, a Terraform project with a service account and state bucket.
+
+`altissimo-hq/terraform-google-organization`
+
+## Usage
+
+```hcl
+# Cloud Identity groups need a quota project when Terraform runs with user
+# credentials (gcloud auth application-default login). Use a project that has
+# cloudidentity.googleapis.com enabled, or impersonate a service account instead.
+provider "google" {
+  billing_project       = "example-terraform"
+  user_project_override = true
+}
+
+module "organization" {
+  source  = "altissimo-hq/organization/google"
+  version = "~> 2.0"
+
+  billing_account = "000000-000000-000000"
+  domain          = "example.com"
+  project_prefix  = "example"
+
+  folders  = {}
+  projects = {}
+}
+```
+
+## Things to know
+
+* **The organization IAM policy is authoritative.** `google_organization_iam_policy` replaces every role on the organization with the roles built from `admin_roles`, `domain_roles` and each group's `roles`, and turns on all audit logs. Anything granted outside this module is removed. Read the plan carefully, especially in an organization that already has IAM set up.
+* **Provider settings come from the caller.** The module has no `provider` block of its own (since 2.0.0); everything, including the Cloud Identity groups, uses your `google` provider. With user credentials, the Cloud Identity API needs a quota project: set `billing_project` and `user_project_override = true`, or impersonate a service account (its own project is then the quota project). In a brand-new organization no such project exists yet, so either apply once with `groups = {}`, or create the quota project first.
+* **The defaults create a lot.** `groups` defaults to a set of `gcp-*` groups (each owned by `admin_user`) and `projects` to shared VPC host, logging and monitoring projects in a `Common` folder. Set `groups`, `folders` and `projects` explicitly; with `folders = {}`, also set `projects = {}` or give each project no `parent_folder`.
+* **`create_terraform_project = true`** creates a `<project_prefix>-terraform` project with a `terraform` service account that owns every group, a state bucket, and a key for that service account stored in Secret Manager (`terraform-sa-key`).
+
 <!-- BEGIN_TF_DOCS -->
 ## Requirements
 
@@ -11,7 +48,6 @@
 | Name | Version |
 | ---- | ------- |
 | <a name="provider_google"></a> [google](#provider\_google) | >= 6.0 |
-| <a name="provider_google.sa"></a> [google.sa](#provider\_google.sa) | >= 6.0 |
 
 ## Modules
 
