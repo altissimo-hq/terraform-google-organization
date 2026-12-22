@@ -3,7 +3,6 @@
 #
 resource "google_cloud_identity_group" "groups" {
   for_each     = var.groups
-  provider     = google.sa
   display_name = coalesce(each.value.display_name, each.key)
   description  = each.value.description
 
@@ -21,7 +20,6 @@ resource "google_cloud_identity_group" "groups" {
 }
 
 resource "google_cloud_identity_group_membership" "admin" {
-  provider = google.sa
   for_each = var.groups
   group    = google_cloud_identity_group.groups[each.key].id
 
@@ -38,9 +36,9 @@ resource "google_cloud_identity_group_membership" "admin" {
   }
 }
 
+# The Terraform service account owns every group, when this module creates it.
 resource "google_cloud_identity_group_membership" "terraform" {
-  provider = google.sa
-  for_each = var.groups
+  for_each = var.create_terraform_project ? var.groups : {}
   group    = google_cloud_identity_group.groups[each.key].id
 
   preferred_member_key {
