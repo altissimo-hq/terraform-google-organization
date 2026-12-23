@@ -146,9 +146,14 @@ variable "project_name_prefix" {
 }
 
 variable "projects" {
-  description = "Projects to create (list)"
+  description = <<-EOT
+    Projects to create, keyed by name. parent_folder is a key of folders (null puts the
+    project under the organization). iam_policy is passed to the project module: null (the
+    default) leaves the project's IAM policy alone; a map, even {}, makes it authoritative.
+  EOT
   type = map(object({
     parent_folder = optional(string)
+    iam_policy    = optional(map(list(string)))
   }))
   default = {
     vpc-host-prod = {
