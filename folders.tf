@@ -1,6 +1,6 @@
 module "folders" {
   source  = "altissimo-hq/folders/google"
-  version = "~> 1.0"
+  version = "~> 1.1"
 
   parent = data.google_organization.org.name
   folders = {

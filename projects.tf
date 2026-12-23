@@ -1,7 +1,7 @@
 module "terraform" {
   count   = var.create_terraform_project ? 1 : 0
   source  = "altissimo-hq/project/google"
-  version = "~> 1.0"
+  version = "~> 2.0"
 
   project_id      = "${var.project_prefix}-terraform"
   project_name    = var.project_name_prefix != null ? "${var.project_name_prefix} - Terraform" : "Terraform"
@@ -37,7 +37,7 @@ module "terraform" {
 module "project" {
   for_each = var.projects
   source   = "altissimo-hq/project/google"
-  version  = "~> 1.0"
+  version  = "~> 2.0"
 
   project_id      = "${var.project_prefix}-${each.key}"
   project_name    = each.key
@@ -45,4 +45,5 @@ module "project" {
   folder_id       = each.value.parent_folder != null ? module.folders.folders[each.value.parent_folder].id : null
   org_id          = each.value.parent_folder == null ? data.google_organization.org.org_id : null
 
+  iam_policy = each.value.iam_policy
 }

@@ -17,7 +17,7 @@ provider "google" {
 
 module "organization" {
   source  = "altissimo-hq/organization/google"
-  version = "~> 2.0"
+  version = "~> 3.0"
 
   billing_account = "000000-000000-000000"
   domain          = "example.com"
@@ -33,6 +33,8 @@ module "organization" {
 * **The organization IAM policy is authoritative.** `google_organization_iam_policy` replaces every role on the organization with the roles built from `admin_roles`, `domain_roles` and each group's `roles`, and turns on all audit logs. Anything granted outside this module is removed. Read the plan carefully, especially in an organization that already has IAM set up.
 * **Provider settings come from the caller.** The module has no `provider` block of its own (since 2.0.0); everything, including the Cloud Identity groups, uses your `google` provider. With user credentials, the Cloud Identity API needs a quota project: set `billing_project` and `user_project_override = true`, or impersonate a service account (its own project is then the quota project). In a brand-new organization no such project exists yet, so either apply once with `groups = {}`, or create the quota project first.
 * **The defaults create a lot.** `groups` defaults to a set of `gcp-*` groups (each owned by `admin_user`) and `projects` to shared VPC host, logging and monitoring projects in a `Common` folder. Set `groups`, `folders` and `projects` explicitly; with `folders = {}`, also set `projects = {}` or give each project no `parent_folder`.
+* **Project IAM is left alone by default.** Each entry in `projects` takes an optional `iam_policy`, passed to the [project module](https://registry.terraform.io/modules/altissimo-hq/project/google). `null` (the default) leaves the project's IAM policy alone; a map, even `{}`, replaces every binding on the project.
+* **Upgrading from 2.x:** 2.x created `projects` with an authoritative, empty IAM policy. On 3.0.0, each of those projects plans to **destroy** `google_project_iam_policy`. **Don't apply that plan:** destroying it sets an empty IAM policy on the project, which removes every binding and locks out anyone without organization-level access. Before the first 3.0.0 apply, either set `iam_policy = {}` on each project to keep today's behavior, or, to stop managing it and leave the live policy as it is, run `terraform state rm 'module.<name>.module.project["<key>"].google_project_iam_policy.project[0]'` for each project. The Terraform project (`create_terraform_project`) keeps its authoritative policy and plans no IAM change.
 * **`create_terraform_project = true`** creates a `<project_prefix>-terraform` project with a `terraform` service account that owns every group, a state bucket, and a key for that service account stored in Secret Manager (`terraform-sa-key`).
 
 <!-- BEGIN_TF_DOCS -->
@@ -53,9 +55,9 @@ module "organization" {
 
 | Name | Source | Version |
 | ---- | ------ | ------- |
-| <a name="module_folders"></a> [folders](#module\_folders) | altissimo-hq/folders/google | ~> 1.0 |
-| <a name="module_project"></a> [project](#module\_project) | altissimo-hq/project/google | ~> 1.0 |
-| <a name="module_terraform"></a> [terraform](#module\_terraform) | altissimo-hq/project/google | ~> 1.0 |
+| <a name="module_folders"></a> [folders](#module\_folders) | altissimo-hq/folders/google | ~> 1.1 |
+| <a name="module_project"></a> [project](#module\_project) | altissimo-hq/project/google | ~> 2.0 |
+| <a name="module_terraform"></a> [terraform](#module\_terraform) | altissimo-hq/project/google | ~> 2.0 |
 
 ## Resources
 
@@ -87,7 +89,7 @@ module "organization" {
 | <a name="input_labels"></a> [labels](#input\_labels) | Labels to apply to all resources | `map(string)` | <pre>{<br/>  "created-by": "terraform-google-organization"<br/>}</pre> | no |
 | <a name="input_project_name_prefix"></a> [project\_name\_prefix](#input\_project\_name\_prefix) | Project Display Name prefix (e.g. 'Company Name') | `string` | `null` | no |
 | <a name="input_project_prefix"></a> [project\_prefix](#input\_project\_prefix) | Project ID prefix (e.g. 'company-name') | `string` | n/a | yes |
-| <a name="input_projects"></a> [projects](#input\_projects) | Projects to create (list) | <pre>map(object({<br/>    parent_folder = optional(string)<br/>  }))</pre> | <pre>{<br/>  "logging": {<br/>    "parent_folder": "Common"<br/>  },<br/>  "monitoring-dev": {<br/>    "parent_folder": "Common"<br/>  },<br/>  "monitoring-nonprod": {<br/>    "parent_folder": "Common"<br/>  },<br/>  "monitoring-prod": {<br/>    "parent_folder": "Common"<br/>  },<br/>  "vpc-host-dev": {<br/>    "parent_folder": "Common"<br/>  },<br/>  "vpc-host-nonprod": {<br/>    "parent_folder": "Common"<br/>  },<br/>  "vpc-host-prod": {<br/>    "parent_folder": "Common"<br/>  }<br/>}</pre> | no |
+| <a name="input_projects"></a> [projects](#input\_projects) | Projects to create, keyed by name. parent\_folder is a key of folders (null puts the<br/>project under the organization). iam\_policy is passed to the project module: null (the<br/>default) leaves the project's IAM policy alone; a map, even {}, makes it authoritative. | <pre>map(object({<br/>    parent_folder = optional(string)<br/>    iam_policy    = optional(map(list(string)))<br/>  }))</pre> | <pre>{<br/>  "logging": {<br/>    "parent_folder": "Common"<br/>  },<br/>  "monitoring-dev": {<br/>    "parent_folder": "Common"<br/>  },<br/>  "monitoring-nonprod": {<br/>    "parent_folder": "Common"<br/>  },<br/>  "monitoring-prod": {<br/>    "parent_folder": "Common"<br/>  },<br/>  "vpc-host-dev": {<br/>    "parent_folder": "Common"<br/>  },<br/>  "vpc-host-nonprod": {<br/>    "parent_folder": "Common"<br/>  },<br/>  "vpc-host-prod": {<br/>    "parent_folder": "Common"<br/>  }<br/>}</pre> | no |
 
 ## Outputs
 
