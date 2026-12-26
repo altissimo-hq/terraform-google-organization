@@ -12,7 +12,7 @@ locals {
 
   # create a map of permissions that get assigned at the org level to each group
   group_iam_policy_map = {
-    for group, config in var.groups : "group:${group}@${var.domain}" => config.roles
+    for group, config in var.groups : "group:${group}@${var.domain}" => coalesce(config.roles, [])
   }
 
   # merge the maps and transpose

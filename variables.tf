@@ -8,7 +8,7 @@ variable "admin_roles" {
 }
 
 variable "admin_user" {
-  description = "Admin User Name"
+  description = "Admin user name, without the domain (e.g. admin for admin@example.com); the user must already exist. It gets admin_roles on the organization and owns every group."
   type        = string
   default     = "admin"
 }
@@ -39,12 +39,12 @@ variable "domain_roles" {
 }
 
 variable "folders" {
-  description = "Top-level Folders to create and a map of groups and their roles (map)"
+  description = "Top-level folders to create: each maps a principal (e.g. group:gcp-devops@DOMAIN, where DOMAIN is replaced with var.domain) to its roles on the folder."
   type        = map(map(list(string)))
 }
 
 variable "groups" {
-  description = "Cloud Identity Groups to create and their org-level IAM roles (map)"
+  description = "Cloud Identity groups to create, keyed by the part of the email before @domain, with their organization-level IAM roles (roles may be left out)."
   type = map(object({
     display_name = optional(string)
     description  = optional(string)
