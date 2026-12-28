@@ -42,7 +42,7 @@ resource "google_cloud_identity_group_membership" "terraform" {
   group    = google_cloud_identity_group.groups[each.key].id
 
   preferred_member_key {
-    id = module.terraform.0.service_accounts["terraform"].email
+    id = module.terraform[0].service_accounts["terraform"].email
   }
 
   roles {

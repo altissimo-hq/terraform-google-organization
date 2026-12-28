@@ -5,7 +5,7 @@ output "org" {
 
 output "terraform_project" {
   description = "Terraform Project Module"
-  value       = var.create_terraform_project ? module.terraform.0 : null
+  value       = var.create_terraform_project ? module.terraform[0] : null
 }
 
 output "folders" {
