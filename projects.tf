@@ -46,4 +46,5 @@ module "project" {
   org_id          = each.value.parent_folder == null ? data.google_organization.org.org_id : null
 
   iam_policy = each.value.iam_policy
+  labels     = var.labels
 }
