@@ -4,20 +4,22 @@
 [![Terraform Registry](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fregistry.terraform.io%2Fv1%2Fmodules%2Faltissimo-hq%2Forganization%2Fgoogle&query=%24.version&label=Terraform%20Registry&prefix=v&logo=terraform&logoColor=white&color=7B42BC)](https://registry.terraform.io/modules/altissimo-hq/organization/google/latest)
 [![Downloads](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fregistry.terraform.io%2Fv1%2Fmodules%2Faltissimo-hq%2Forganization%2Fgoogle&query=%24.downloads&label=downloads&color=blue)](https://registry.terraform.io/modules/altissimo-hq/organization/google/latest)
 [![Terraform >=1.3](https://img.shields.io/badge/Terraform-%3E%3D1.3-844FBA?logo=terraform&logoColor=white)](https://github.com/altissimo-hq/terraform-google-organization/blob/main/versions.tf)
-[![Google Provider >=6.0](https://img.shields.io/badge/google-%3E%3D6.0-4285F4?logo=googlecloud&logoColor=white)](https://registry.terraform.io/providers/hashicorp/google/latest)
+[![Google Provider >=6.45](https://img.shields.io/badge/google-%3E%3D6.45-4285F4?logo=googlecloud&logoColor=white)](https://registry.terraform.io/providers/hashicorp/google/latest)
 [![Agent Skill](https://img.shields.io/badge/Agent_Skill-altissimo--hq%2Fagent--skills-0A7EA4)](https://github.com/altissimo-hq/agent-skills)
 [![License](https://img.shields.io/github/license/altissimo-hq/terraform-google-organization)](https://github.com/altissimo-hq/terraform-google-organization/blob/main/LICENSE)
 
-A Terraform module that sets up an existing Google Cloud organization: its organization IAM policy, Cloud Identity groups, top-level folders, a set of shared projects and, optionally, a Terraform project with a service account and state bucket.
+A composable Terraform module for managing an existing Google Cloud organization: organization IAM and audit logging, folders (up to two levels) with per-folder IAM, Org Policy v2 constraints and per-project/folder overrides, Essential Contacts, Cloud Session Controls, Resource Manager tags, organization log sinks, and optional metadata JSON export.
+
+Every capability is opt-in by default—passing only `domain` looks up the organization and manages nothing else until you configure it.
 
 Published on the Terraform Registry as [`altissimo-hq/organization/google`](https://registry.terraform.io/modules/altissimo-hq/organization/google).
 
 ## Usage
 
 ```hcl
-# Cloud Identity groups need a quota project when Terraform runs with user
-# credentials (gcloud auth application-default login). Use a project that has
-# cloudidentity.googleapis.com enabled, or impersonate a service account instead.
+# Org policies, Essential Contacts, and Cloud Session Controls require a quota
+# project when Terraform runs with user credentials (ADC). Set billing_project
+# and user_project_override = true, or impersonate a service account instead.
 provider "google" {
   billing_project       = "example-terraform"
   user_project_override = true
@@ -25,36 +27,94 @@ provider "google" {
 
 module "organization" {
   source  = "altissimo-hq/organization/google"
-  version = "~> 4.0"
+  version = "~> 5.0"
 
-  billing_account = "000000-000000-000000"
-  domain          = "example.com"
-  project_prefix  = "example"
+  domain = "example.com"
 
-  folders  = {}
-  projects = {}
+  iam_policy = {
+    "roles/accesscontextmanager.gcpAccessAdmin" = ["user:admin@DOMAIN"]
+    "roles/billing.creator"                     = ["domain:DOMAIN"]
+    "roles/orgpolicy.policyAdmin"               = ["user:admin@DOMAIN"]
+    "roles/resourcemanager.organizationAdmin"   = ["group:gcp-organization-admins@DOMAIN"]
+    "roles/resourcemanager.projectCreator"      = ["domain:DOMAIN"]
+  }
+
+  audit_configs = [
+    {
+      service   = "allServices"
+      log_types = ["ADMIN_READ", "DATA_READ", "DATA_WRITE"]
+    }
+  ]
+
+  folders = {
+    Core = {}
+    Non-Production = {
+      children = {
+        Shared = {}
+      }
+    }
+    Production = {
+      iam_policy = {
+        "roles/compute.admin" = ["group:gcp-devops@DOMAIN"]
+      }
+      children = {
+        Shared = {}
+      }
+    }
+  }
+
+  org_policies = {
+    "compute.requireOsLogin"             = { enforce = true }
+    "compute.skipDefaultNetworkCreation" = { enforce = true }
+    "storage.uniformBucketLevelAccess"   = { enforce = true }
+    "iam.disableServiceAccountKeyCreation" = {
+      enforce = true
+      overrides = {
+        "projects/example-gam" = { enforce = false }
+      }
+    }
+    "essentialcontacts.allowedContactDomains" = {
+      allowed_values = ["@DOMAIN"]
+    }
+  }
+
+  essential_contacts = {
+    "ops@DOMAIN" = {}
+  }
+
+  session_control_bindings = {
+    "gcp-session-exempt@DOMAIN" = {}
+  }
+
+  tags = {
+    environment = {
+      description = "Environment designation for projects"
+      values = {
+        development = { description = "Development environment" }
+        production  = { description = "Production environment" }
+      }
+    }
+  }
 }
 ```
 
+See [examples/basic](examples/basic/main.tf) and [examples/full](examples/full/main.tf) for complete configurations.
+
 ## Things to know
 
-* **The organization IAM policy is authoritative.** `google_organization_iam_policy` replaces every role on the organization with the roles built from `admin_roles`, `domain_roles` and each group's `roles`, and turns on all audit logs. Anything granted outside this module is removed. Read the plan carefully, especially in an organization that already has IAM set up.
-* **All audit logs means data access logs too.** The policy turns on `ADMIN_READ`, `DATA_READ` and `DATA_WRITE` for every service. Data access logs can be large, and Cloud Logging bills for ingestion beyond the free allotment, so watch the bill on busy projects.
-* **`admin_user` must exist.** It defaults to `admin`, so `admin@<domain>` must be a real user before the first apply. It gets `admin_roles` on the organization and is an owner of every group.
-* **Provider settings come from the caller.** The module has no `provider` block of its own (since 2.0.0); everything, including the Cloud Identity groups, uses your `google` provider. With user credentials, the Cloud Identity API needs a quota project: set `billing_project` and `user_project_override = true`, or impersonate a service account (its own project is then the quota project). In a brand-new organization no such project exists yet, so either apply once with `groups = {}`, or create the quota project first.
-* **Groups and folders:** each key in `groups` is the group's email before `@<domain>`, and `roles` may be left out. In `folders`, a principal can use `DOMAIN` as a placeholder for `domain`, for example `group:gcp-devops@DOMAIN`.
-* **The defaults create a lot.** `groups` defaults to a set of `gcp-*` groups (each owned by `admin_user`) and `projects` to shared VPC host, logging and monitoring projects in a `Common` folder. Set `groups`, `folders` and `projects` explicitly; with `folders = {}`, also set `projects = {}` or give each project no `parent_folder`.
-* **Project IAM is left alone by default.** Each entry in `projects` takes an optional `iam_policy`, passed to the [project module](https://registry.terraform.io/modules/altissimo-hq/project/google). `null` (the default) leaves the project's IAM policy alone; a map, even `{}`, replaces every binding on the project.
-* **Upgrading from 2.x:** 2.x created `projects` with an authoritative, empty IAM policy. On 3.0.0, each of those projects plans to **destroy** `google_project_iam_policy`. **Don't apply that plan:** destroying it sets an empty IAM policy on the project, which removes every binding and locks out anyone without organization-level access. Before the first 3.0.0 apply, either set `iam_policy = {}` on each project to keep today's behavior, or, to stop managing it and leave the live policy as it is, run `terraform state rm 'module.<name>.module.project["<key>"].google_project_iam_policy.project[0]'` for each project. The Terraform project (`create_terraform_project`) keeps its authoritative policy and plans no IAM change.
-* **`create_terraform_project = true`** creates a `<project_prefix>-terraform` project with a `terraform` service account (owning every group and granted `roles/storage.objectAdmin` on the project) and a hardened state bucket (`uniform_bucket_level_access = true`, `public_access_prevention = "enforced"`, versioning enabled, retaining the last 10 noncurrent versions; location defaults to `US` via `terraform_state_bucket_location`). No service account key is created; use service account impersonation instead.
-* **Impersonating the `terraform` service account:** `roles/iam.serviceAccountTokenCreator` on the Terraform project is granted to `admin_user` plus `terraform_impersonators` (when `null`, `group:gcp-organization-admins@<domain>` is included automatically if `"gcp-organization-admins"` is in `groups`; set `terraform_impersonators = []` to allow only `admin_user`).
-  * **Local runs:** run the first bootstrap apply with your user credentials (ADC), then configure `impersonate_service_account = "terraform@<project_prefix>-terraform.iam.gserviceaccount.com"` in your `google` provider (or export `GOOGLE_IMPERSONATE_SERVICE_ACCOUNT`) and point your `backend "gcs"` block at the `terraform_state_bucket` output.
-  * **CI runs:** prefer Workload Identity Federation and add the CI workload principal (for example `principalSet://iam.googleapis.com/projects/...`) to `terraform_impersonators`.
-* **Upgrading from 3.x (v4.0.0):**
-  * Applying `v4.0.0` with `create_terraform_project = true` **destroys** `google_service_account_key.terraform`, `google_secret_manager_secret.terraform_sa_key`, and its secret version, and disables `secretmanager.googleapis.com` on the Terraform project. Migrate anything reading `terraform-sa-key` to service account impersonation (or Workload Identity Federation) **before** applying.
-  * The state bucket is updated in place to enable `uniform_bucket_level_access`, `public_access_prevention = "enforced"`, versioning, and a 10-version noncurrent lifecycle rule.
-  * `group:gcp-organization-admins@<domain>` is granted `roles/iam.serviceAccountTokenCreator` on the Terraform project by default when `"gcp-organization-admins"` is in `groups` (set `terraform_impersonators = []` to keep only `admin_user`), and the `terraform` service account is granted `roles/storage.objectAdmin` on the Terraform project.
-  * Configs with `create_terraform_project = false` plan **no changes**.
+* **Everything is opt-in by default.** Passing only `domain` creates zero resources. Authoritative IAM (`iam_policy`), audit logs (`audit_configs`), `folders`, `org_policies`, `essential_contacts`, `session_control_bindings`, `tags`, `log_sinks`, and `metadata_export` are all disabled until configured.
+* **Authoritative vs. additive IAM:**
+  * `iam_policy` (`null` by default) uses `google_organization_iam_policy`. Any map—even `{}`—replaces **every** binding (and audit config) on the organization, so list every admin, group, domain, and org service agent to keep. Roles with empty member lists are automatically filtered out.
+  * `iam_members` (`{}` by default) uses `google_organization_iam_member` additively. It is mutually exclusive with `iam_policy`.
+  * The same `iam_policy` vs. `iam_members` pattern applies to every folder and second-level subfolder under `folders`.
+* **Audit logging is opt-in:** `audit_configs` defaults to `[]`. Enabling `DATA_READ` / `DATA_WRITE` on `allServices` can incur Cloud Logging ingestion charges on busy projects. When `iam_policy` is set, `audit_configs` is embedded inside the authoritative policy; when `iam_policy` is `null`, standalone `google_organization_iam_audit_config` resources are created.
+* **Placeholders:**
+  * `DOMAIN` is replaced with `var.domain` in IAM members, `essential_contacts` keys, `session_control_bindings` keys, and `org_policies` values.
+  * `ORG_ID` is replaced with the numeric organization ID in IAM members and `org_policies` values (for example `serviceAccount:service-org-ORG_ID@security-center-api.iam.gserviceaccount.com` or `under:organizations/ORG_ID`).
+  * `CUSTOMER_ID` is replaced with the Cloud Identity customer ID in `org_policies` values (for example `is:CUSTOMER_ID` for `iam.allowedPolicyMemberDomains`).
+* **Provider quota project:** The module declares no `provider` block. Org Policy v2 (`org_policies`), Essential Contacts (`essential_contacts`), and Cloud Session Controls (`session_control_bindings`) require a quota project when running with user credentials—set `billing_project` and `user_project_override = true` on your `google` provider, or impersonate a service account whose project has those APIs enabled.
+* **Internal ordering:** Folders, org policies, session controls, tags, and log sinks wait for org IAM changes first; Essential Contacts also waits for org policies so `essentialcontacts.allowedContactDomains` is in place before new external contacts are added.
+* **Upgrading from 4.x (`v5.0.0`):** `v5.0.0` is a greenfield redesign focused on day-2 organization management. Cloud Identity group creation (`groups`), shared project creation (`projects`), and the Terraform bootstrap project (`create_terraform_project`) have been removed—manage Cloud Identity groups with [`altissimo-hq/group/google`](https://registry.terraform.io/modules/altissimo-hq/group/google) and projects with [`altissimo-hq/project/google`](https://registry.terraform.io/modules/altissimo-hq/project/google). Existing `v4.x` users should stay pinned to `~> 4.0` unless migrating to the new interface with `moved` blocks / `terraform state rm`.
 
 <!-- BEGIN_TF_DOCS -->
 ## Requirements
@@ -62,64 +122,81 @@ module "organization" {
 | Name | Version |
 | ---- | ------- |
 | <a name="requirement_terraform"></a> [terraform](#requirement\_terraform) | >= 1.3 |
-| <a name="requirement_google"></a> [google](#requirement\_google) | >= 6.0 |
+| <a name="requirement_google"></a> [google](#requirement\_google) | >= 6.45 |
 
 ## Providers
 
 | Name | Version |
 | ---- | ------- |
-| <a name="provider_google"></a> [google](#provider\_google) | >= 6.0 |
+| <a name="provider_google"></a> [google](#provider\_google) | >= 6.45 |
 
 ## Modules
 
-| Name | Source | Version |
-| ---- | ------ | ------- |
-| <a name="module_folders"></a> [folders](#module\_folders) | altissimo-hq/folders/google | ~> 1.1 |
-| <a name="module_project"></a> [project](#module\_project) | altissimo-hq/project/google | ~> 2.0 |
-| <a name="module_terraform"></a> [terraform](#module\_terraform) | altissimo-hq/project/google | ~> 2.0 |
+No modules.
 
 ## Resources
 
 | Name | Type |
 | ---- | ---- |
-| [google_cloud_identity_group.groups](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/cloud_identity_group) | resource |
-| [google_cloud_identity_group_membership.admin](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/cloud_identity_group_membership) | resource |
-| [google_cloud_identity_group_membership.terraform](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/cloud_identity_group_membership) | resource |
+| [google_access_context_manager_gcp_user_access_binding.session_controls](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/access_context_manager_gcp_user_access_binding) | resource |
+| [google_essential_contacts_contact.contacts](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/essential_contacts_contact) | resource |
+| [google_folder.folders](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/folder) | resource |
+| [google_folder.subfolders](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/folder) | resource |
+| [google_folder_iam_member.folders](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/folder_iam_member) | resource |
+| [google_folder_iam_member.subfolders](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/folder_iam_member) | resource |
+| [google_folder_iam_policy.folders](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/folder_iam_policy) | resource |
+| [google_folder_iam_policy.subfolders](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/folder_iam_policy) | resource |
+| [google_logging_organization_sink.sinks](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/logging_organization_sink) | resource |
+| [google_org_policy_policy.org](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/org_policy_policy) | resource |
+| [google_org_policy_policy.overrides](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/org_policy_policy) | resource |
+| [google_organization_iam_audit_config.org](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/organization_iam_audit_config) | resource |
+| [google_organization_iam_member.org](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/organization_iam_member) | resource |
 | [google_organization_iam_policy.org](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/organization_iam_policy) | resource |
-| [google_storage_bucket.terraform](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/storage_bucket) | resource |
+| [google_storage_bucket_object.metadata](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/storage_bucket_object) | resource |
+| [google_tags_tag_key.keys](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/tags_tag_key) | resource |
+| [google_tags_tag_value.values](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/tags_tag_value) | resource |
+| [google_cloud_identity_group_lookup.session_controls](https://registry.terraform.io/providers/hashicorp/google/latest/docs/data-sources/cloud_identity_group_lookup) | data source |
+| [google_iam_policy.folders](https://registry.terraform.io/providers/hashicorp/google/latest/docs/data-sources/iam_policy) | data source |
 | [google_iam_policy.org](https://registry.terraform.io/providers/hashicorp/google/latest/docs/data-sources/iam_policy) | data source |
+| [google_iam_policy.subfolders](https://registry.terraform.io/providers/hashicorp/google/latest/docs/data-sources/iam_policy) | data source |
 | [google_organization.org](https://registry.terraform.io/providers/hashicorp/google/latest/docs/data-sources/organization) | data source |
 
 ## Inputs
 
 | Name | Description | Type | Default | Required |
 | ---- | ----------- | ---- | ------- | :------: |
-| <a name="input_admin_roles"></a> [admin\_roles](#input\_admin\_roles) | IAM Roles to assign to the admin user in the organization (list) | `list(string)` | <pre>[<br/>  "roles/owner",<br/>  "roles/resourcemanager.organizationAdmin"<br/>]</pre> | no |
-| <a name="input_admin_user"></a> [admin\_user](#input\_admin\_user) | Admin user name, without the domain (e.g. admin for admin@example.com); the user must already exist. It gets admin\_roles on the organization and owns every group. | `string` | `"admin"` | no |
-| <a name="input_billing_account"></a> [billing\_account](#input\_billing\_account) | Billing Account ID | `string` | n/a | yes |
-| <a name="input_create_terraform_project"></a> [create\_terraform\_project](#input\_create\_terraform\_project) | Create Terraform Project | `bool` | `false` | no |
-| <a name="input_domain"></a> [domain](#input\_domain) | Cloud Identity or Google Workspace Domain Name (e.g. example.com) | `string` | n/a | yes |
-| <a name="input_domain_roles"></a> [domain\_roles](#input\_domain\_roles) | IAM Roles to assign to every user in the organization (list) | `list(string)` | <pre>[<br/>  "roles/billing.creator",<br/>  "roles/resourcemanager.projectCreator"<br/>]</pre> | no |
-| <a name="input_folders"></a> [folders](#input\_folders) | Top-level folders to create: each maps a principal (e.g. group:gcp-devops@DOMAIN, where DOMAIN is replaced with var.domain) to its roles on the folder. | `map(map(list(string)))` | n/a | yes |
-| <a name="input_groups"></a> [groups](#input\_groups) | Cloud Identity groups to create, keyed by the part of the email before @domain, with their organization-level IAM roles (roles may be left out). | <pre>map(object({<br/>    display_name = optional(string)<br/>    description  = optional(string)<br/>    roles        = optional(list(string))<br/>  }))</pre> | <pre>{<br/>  "gcp-billing-admins": {<br/>    "description": "Billing administrators are responsible for setting up billing accounts and monitoring their usage",<br/>    "roles": [<br/>      "roles/billing.admin",<br/>      "roles/billing.creator",<br/>      "roles/resourcemanager.organizationViewer"<br/>    ]<br/>  },<br/>  "gcp-developers": {<br/>    "description": "Developers are responsible for designing, coding, and testing applications",<br/>    "roles": []<br/>  },<br/>  "gcp-devops": {<br/>    "description": "DevOps practitioners create or manage end-to-end pipelines that support continuous integration and delivery, monitoring, and system provisioning",<br/>    "roles": [<br/>      "roles/resourcemanager.folderViewer"<br/>    ]<br/>  },<br/>  "gcp-logging-admins": {<br/>    "description": "Logging administrators have access to all features of Logging",<br/>    "roles": [<br/>      "roles/logging.admin"<br/>    ]<br/>  },<br/>  "gcp-logging-viewers": {<br/>    "description": "Logging viewers have read-only access to a specific subset of logs ingested into Logging",<br/>    "roles": []<br/>  },<br/>  "gcp-monitoring-admins": {<br/>    "description": "Monitoring administrators have access to use and configure all features of Cloud Monitoring",<br/>    "roles": [<br/>      "roles/monitoring.admin"<br/>    ]<br/>  },<br/>  "gcp-network-admins": {<br/>    "description": "Network administrators are responsible for creating networks, subnets, firewall rules, and network devices such as cloud routers, Cloud VPN instances, and load balancers",<br/>    "roles": [<br/>      "roles/compute.networkAdmin",<br/>      "roles/compute.securityAdmin",<br/>      "roles/compute.xpnAdmin",<br/>      "roles/resourcemanager.folderViewer"<br/>    ]<br/>  },<br/>  "gcp-organization-admins": {<br/>    "description": "Organization administrators have access to administer all resources belonging to the organization",<br/>    "roles": [<br/>      "roles/billing.user",<br/>      "roles/cloudsupport.admin",<br/>      "roles/iam.organizationRoleAdmin",<br/>      "roles/orgpolicy.policyAdmin",<br/>      "roles/resourcemanager.folderAdmin",<br/>      "roles/resourcemanager.organizationAdmin",<br/>      "roles/resourcemanager.projectCreator",<br/>      "roles/securitycenter.admin"<br/>    ]<br/>  },<br/>  "gcp-security-admins": {<br/>    "description": "Security administrators are responsible for establishing and managing security policies for the entire organization, including access management and organization constraint policies",<br/>    "roles": [<br/>      "roles/bigquery.dataViewer",<br/>      "roles/compute.viewer",<br/>      "roles/container.viewer",<br/>      "roles/iam.organizationRoleViewer",<br/>      "roles/iam.securityReviewer",<br/>      "roles/logging.configWriter",<br/>      "roles/logging.privateLogViewer",<br/>      "roles/orgpolicy.policyAdmin",<br/>      "roles/orgpolicy.policyViewer",<br/>      "roles/resourcemanager.folderIamAdmin",<br/>      "roles/securitycenter.admin"<br/>    ]<br/>  }<br/>}</pre> | no |
-| <a name="input_labels"></a> [labels](#input\_labels) | Labels to apply to all resources | `map(string)` | <pre>{<br/>  "created-by": "terraform-google-organization"<br/>}</pre> | no |
-| <a name="input_project_name_prefix"></a> [project\_name\_prefix](#input\_project\_name\_prefix) | Project Display Name prefix (e.g. 'Company Name') | `string` | `null` | no |
-| <a name="input_project_prefix"></a> [project\_prefix](#input\_project\_prefix) | Project ID prefix (e.g. 'company-name') | `string` | n/a | yes |
-| <a name="input_projects"></a> [projects](#input\_projects) | Projects to create, keyed by name. parent\_folder is a key of folders (null puts the<br/>project under the organization). iam\_policy is passed to the project module: null (the<br/>default) leaves the project's IAM policy alone; a map, even {}, makes it authoritative. | <pre>map(object({<br/>    parent_folder = optional(string)<br/>    iam_policy    = optional(map(list(string)))<br/>  }))</pre> | <pre>{<br/>  "logging": {<br/>    "parent_folder": "Common"<br/>  },<br/>  "monitoring-dev": {<br/>    "parent_folder": "Common"<br/>  },<br/>  "monitoring-nonprod": {<br/>    "parent_folder": "Common"<br/>  },<br/>  "monitoring-prod": {<br/>    "parent_folder": "Common"<br/>  },<br/>  "vpc-host-dev": {<br/>    "parent_folder": "Common"<br/>  },<br/>  "vpc-host-nonprod": {<br/>    "parent_folder": "Common"<br/>  },<br/>  "vpc-host-prod": {<br/>    "parent_folder": "Common"<br/>  }<br/>}</pre> | no |
-| <a name="input_terraform_impersonators"></a> [terraform\_impersonators](#input\_terraform\_impersonators) | IAM principals granted roles/iam.serviceAccountTokenCreator on the Terraform project (in addition to admin\_user). When null (the default), group:gcp-organization-admins@<domain> is included automatically if "gcp-organization-admins" is in var.groups. Set to [] to allow only admin\_user. | `list(string)` | `null` | no |
-| <a name="input_terraform_state_bucket_location"></a> [terraform\_state\_bucket\_location](#input\_terraform\_state\_bucket\_location) | Location for the Terraform state bucket when create\_terraform\_project is true (e.g. "US", "EU", or a region like "us-central1"). | `string` | `"US"` | no |
+| <a name="input_audit_configs"></a> [audit\_configs](#input\_audit\_configs) | Cloud Audit Logs configurations for the organization (e.g.<br/>`[{ service = "allServices", log_types = ["ADMIN_READ", "DATA_READ", "DATA_WRITE"] }]`).<br/>Defaults to `[]` (no audit log configuration managed). When `iam_policy` is<br/>set, these are embedded in the authoritative IAM policy; when `iam_policy`<br/>is `null`, standalone `google_organization_iam_audit_config` resources are<br/>created. `exempted_members` supports `DOMAIN` and `ORG_ID` placeholders. | <pre>list(object({<br/>    service          = string<br/>    log_types        = list(string)<br/>    exempted_members = optional(list(string), [])<br/>  }))</pre> | `[]` | no |
+| <a name="input_domain"></a> [domain](#input\_domain) | Cloud Identity or Google Workspace domain name for the organization (e.g. example.com). | `string` | n/a | yes |
+| <a name="input_essential_contacts"></a> [essential\_contacts](#input\_essential\_contacts) | Organization-level Essential Contacts, keyed by email address (`DOMAIN` is<br/>replaced with `var.domain`). Defaults to `language_tag = "en-US"` and<br/>`notification_category_subscriptions = ["ALL"]`. | <pre>map(object({<br/>    language_tag                        = optional(string, "en-US")<br/>    notification_category_subscriptions = optional(list(string), ["ALL"])<br/>  }))</pre> | `{}` | no |
+| <a name="input_folder_deletion_protection"></a> [folder\_deletion\_protection](#input\_folder\_deletion\_protection) | Default deletion\_protection value for folders and subfolders (defaults to true, matching the Google provider). | `bool` | `true` | no |
+| <a name="input_folders"></a> [folders](#input\_folders) | Top-level folders directly under the organization, keyed by folder name,<br/>with optional nested `children` (second-level folders) and per-folder IAM.<br/>`display_name` defaults to the map key. `iam_policy` is authoritative when<br/>non-null (even `{}`) and unmanaged when `null` (default); `iam_members` is<br/>additive and mutually exclusive with `iam_policy`. Member strings support<br/>`DOMAIN` and `ORG_ID` placeholders. | <pre>map(object({<br/>    display_name        = optional(string)<br/>    deletion_protection = optional(bool)<br/>    iam_policy          = optional(map(list(string)))<br/>    iam_members         = optional(map(list(string)), {})<br/>    children = optional(map(object({<br/>      display_name        = optional(string)<br/>      deletion_protection = optional(bool)<br/>      iam_policy          = optional(map(list(string)))<br/>      iam_members         = optional(map(list(string)), {})<br/>    })), {})<br/>  }))</pre> | `{}` | no |
+| <a name="input_iam_members"></a> [iam\_members](#input\_iam\_members) | Additive IAM bindings for the organization: a map of role to list of<br/>members. Ensures each role/member pair is present without removing other<br/>bindings on the organization. Mutually exclusive with `iam_policy`. Member<br/>strings support `DOMAIN` and `ORG_ID` placeholders. | `map(list(string))` | `{}` | no |
+| <a name="input_iam_policy"></a> [iam\_policy](#input\_iam\_policy) | Authoritative IAM policy for the organization: a map of role to list of<br/>members. When set (even to `{}`), it replaces every binding on the<br/>organization—list every admin, group, domain, and service agent to keep.<br/>`null` (the default) leaves the organization's authoritative IAM policy<br/>unmanaged. Mutually exclusive with `iam_members`. Member strings support<br/>`DOMAIN` and `ORG_ID` placeholders. | `map(list(string))` | `null` | no |
+| <a name="input_log_sinks"></a> [log\_sinks](#input\_log\_sinks) | Organization-level Cloud Logging sinks, keyed by sink name.<br/>`include_children` defaults to `true`. | <pre>map(object({<br/>    destination      = string<br/>    description      = optional(string)<br/>    filter           = optional(string)<br/>    include_children = optional(bool, true)<br/>    disabled         = optional(bool, false)<br/>    exclusions = optional(list(object({<br/>      name        = string<br/>      filter      = string<br/>      description = optional(string)<br/>      disabled    = optional(bool, false)<br/>    })), [])<br/>  }))</pre> | `{}` | no |
+| <a name="input_metadata_export"></a> [metadata\_export](#input\_metadata\_export) | Optional configuration to export organization metadata (`organization_id`,<br/>`directory_customer_id`, `domain`, `folders`, `tags`, merged with<br/>`extra_data`) as a JSON object in a GCS bucket for downstream Terraform<br/>configs. `null` (the default) disables the export. | <pre>object({<br/>    bucket      = string<br/>    object_name = optional(string, "org.json")<br/>    extra_data  = optional(map(any), {})<br/>  })</pre> | `null` | no |
+| <a name="input_org_policies"></a> [org\_policies](#input\_org\_policies) | Organization policies (Org Policy v2 API), keyed by constraint name without<br/>the `constraints/` prefix (for example `compute.requireOsLogin` or<br/>`iam.allowedPolicyMemberDomains`). Use shorthand fields (`enforce`,<br/>`allow_all`, `deny_all`, `allowed_values`, `denied_values`) for a single<br/>unconditional rule, `rules` for multiple or conditional rules, or `reset` to<br/>reset the policy. Per-project and per-folder exceptions can be set under<br/>`overrides`, keyed by `projects/<id>`, `folders/<id>`, or `folder:<key>`<br/>(referencing a folder or `Parent/Child` subfolder created by this module).<br/>List values support `DOMAIN`, `ORG_ID`, and `CUSTOMER_ID` placeholders. | <pre>map(object({<br/>    enforce        = optional(bool)<br/>    allow_all      = optional(bool)<br/>    deny_all       = optional(bool)<br/>    allowed_values = optional(list(string))<br/>    denied_values  = optional(list(string))<br/>    reset          = optional(bool)<br/>    rules = optional(list(object({<br/>      enforce        = optional(bool)<br/>      allow_all      = optional(bool)<br/>      deny_all       = optional(bool)<br/>      allowed_values = optional(list(string))<br/>      denied_values  = optional(list(string))<br/>      condition = optional(object({<br/>        expression  = string<br/>        title       = optional(string)<br/>        description = optional(string)<br/>        location    = optional(string)<br/>      }))<br/>    })))<br/>    overrides = optional(map(object({<br/>      enforce             = optional(bool)<br/>      allow_all           = optional(bool)<br/>      deny_all            = optional(bool)<br/>      allowed_values      = optional(list(string))<br/>      denied_values       = optional(list(string))<br/>      inherit_from_parent = optional(bool)<br/>      reset               = optional(bool)<br/>      rules = optional(list(object({<br/>        enforce        = optional(bool)<br/>        allow_all      = optional(bool)<br/>        deny_all       = optional(bool)<br/>        allowed_values = optional(list(string))<br/>        denied_values  = optional(list(string))<br/>        condition = optional(object({<br/>          expression  = string<br/>          title       = optional(string)<br/>          description = optional(string)<br/>          location    = optional(string)<br/>        }))<br/>      })))<br/>    })), {})<br/>  }))</pre> | `{}` | no |
+| <a name="input_session_control_bindings"></a> [session\_control\_bindings](#input\_session\_control\_bindings) | Cloud Session Control bindings (`google_access_context_manager_gcp_user_access_binding`),<br/>keyed by Cloud Identity group email (`DOMAIN` is replaced with `var.domain`).<br/>Passing `{}` for a group exempts its members from reauthentication<br/>(`session_length = "0s"`, `session_length_enabled = false`) for both<br/>`"Google Cloud SDK"` and `"Cloud Console"`. | <pre>map(object({<br/>    applications           = optional(list(string), ["Google Cloud SDK", "Cloud Console"])<br/>    session_length         = optional(string, "0s")<br/>    session_length_enabled = optional(bool, false)<br/>    session_reauth_method  = optional(string, "LOGIN")<br/>    use_oidc_max_age       = optional(bool, false)<br/>  }))</pre> | `{}` | no |
+| <a name="input_tags"></a> [tags](#input\_tags) | Organization-level Resource Manager tag keys and values, keyed by tag key<br/>`short_name`. Each nested `values` map is keyed by value name (using<br/>`short_name` if provided, otherwise the map key). | <pre>map(object({<br/>    description  = optional(string)<br/>    purpose      = optional(string)<br/>    purpose_data = optional(map(string))<br/>    values = optional(map(object({<br/>      short_name  = optional(string)<br/>      description = optional(string)<br/>    })), {})<br/>  }))</pre> | `{}` | no |
 
 ## Outputs
 
 | Name | Description |
 | ---- | ----------- |
-| <a name="output_folders"></a> [folders](#output\_folders) | Top-level folders, keyed by name (map of folder objects) |
-| <a name="output_groups"></a> [groups](#output\_groups) | Cloud Identity groups, keyed by name (map of objects with id and email) |
-| <a name="output_iam_policy_bindings"></a> [iam\_policy\_bindings](#output\_iam\_policy\_bindings) | IAM policy bindings for the organization. |
-| <a name="output_org"></a> [org](#output\_org) | Google Organization Resource |
-| <a name="output_projects"></a> [projects](#output\_projects) | Shared projects, keyed by name (map of objects with project\_id, number and name) |
-| <a name="output_terraform_project"></a> [terraform\_project](#output\_terraform\_project) | Terraform Project Module |
-| <a name="output_terraform_state_bucket"></a> [terraform\_state\_bucket](#output\_terraform\_state\_bucket) | Name of the Terraform state bucket, or null when create\_terraform\_project is false |
+| <a name="output_directory_customer_id"></a> [directory\_customer\_id](#output\_directory\_customer\_id) | Cloud Identity / Google Workspace customer ID for the organization. |
+| <a name="output_domain"></a> [domain](#output\_domain) | Domain name of the organization. |
+| <a name="output_folder_ids"></a> [folder\_ids](#output\_folder\_ids) | Flat map of all top-level (`<name>`) and second-level (`<parent>/<child>`) folder resource names (`folders/<id>`). |
+| <a name="output_folders"></a> [folders](#output\_folders) | Top-level google\_folder resources, keyed by folder key. |
+| <a name="output_iam_policy_bindings"></a> [iam\_policy\_bindings](#output\_iam\_policy\_bindings) | Resolved authoritative organization IAM bindings (empty map when iam\_policy is null). |
+| <a name="output_iam_policy_etag"></a> [iam\_policy\_etag](#output\_iam\_policy\_etag) | ETag of the authoritative organization IAM policy, or null when iam\_policy is unmanaged. |
+| <a name="output_log_sinks"></a> [log\_sinks](#output\_log\_sinks) | Organization log sinks, keyed by sink name (including writer\_identity for granting destination IAM). |
+| <a name="output_metadata_export_object"></a> [metadata\_export\_object](#output\_metadata\_export\_object) | GCS object path (`gs://<bucket>/<name>`) of the exported metadata JSON, or null when metadata\_export is null. |
+| <a name="output_org"></a> [org](#output\_org) | Google Organization data source object. |
+| <a name="output_org_id"></a> [org\_id](#output\_org\_id) | Numeric Google Cloud organization ID. |
+| <a name="output_org_name"></a> [org\_name](#output\_org\_name) | Full resource name of the organization (`organizations/<org_id>`). |
+| <a name="output_subfolders"></a> [subfolders](#output\_subfolders) | Second-level google\_folder resources, keyed by `<parent>/<child>`. |
+| <a name="output_tag_keys"></a> [tag\_keys](#output\_tag\_keys) | Organization tag key resources, keyed by short\_name. |
+| <a name="output_tag_value_ids"></a> [tag\_value\_ids](#output\_tag\_value\_ids) | Flat map of `<tag_key>/<value_key>` to tag value ID (`tagValues/<id>`). |
+| <a name="output_tag_values"></a> [tag\_values](#output\_tag\_values) | Organization tag value resources, keyed by `<tag_key>/<value_key>`. |
 <!-- END_TF_DOCS -->
 
 ## Using this module with an AI agent

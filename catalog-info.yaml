@@ -21,6 +21,3 @@ spec:
   lifecycle: production
   owner: group:default/altissimo-agent
   system: altissimo/terraform-modules
-  dependsOn:
-    - component:altissimo/terraform-google-folders
-    - component:altissimo/terraform-google-project
