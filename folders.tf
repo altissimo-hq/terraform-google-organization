@@ -88,3 +88,22 @@ resource "google_folder_iam_member" "subfolders" {
   role   = each.value.role
   member = each.value.member
 }
+
+# Resource Manager tag bindings on folders and subfolders.
+resource "google_tags_tag_binding" "folders" {
+  for_each = local.folder_tag_bindings
+
+  parent = "//cloudresourcemanager.googleapis.com/${each.value.is_sub ? google_folder.subfolders[each.value.folder_key].name : google_folder.folders[each.value.folder_key].name}"
+  tag_value = startswith(each.value.tag_value, "tag:") ? lookup(
+    { for k, v in google_tags_tag_value.values : k => v.id },
+    trimprefix(each.value.tag_value, "tag:"),
+    "",
+  ) : each.value.tag_value
+
+  lifecycle {
+    precondition {
+      condition     = !startswith(each.value.tag_value, "tag:") || contains(keys(local.tag_values), trimprefix(each.value.tag_value, "tag:"))
+      error_message = "Folder \"${each.value.folder_key}\" tag_binding \"${each.value.tag_value}\" references a tag value not defined in var.tags."
+    }
+  }
+}

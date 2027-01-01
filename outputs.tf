@@ -34,18 +34,38 @@ output "iam_policy_bindings" {
 }
 
 output "folders" {
-  description = "Top-level google_folder resources, keyed by folder key."
-  value       = google_folder.folders
+  description = "Top-level folders, keyed by folder key (`{ id, name, folder_id, display_name }`)."
+  value = {
+    for k, f in google_folder.folders : k => {
+      id           = f.id
+      name         = f.name
+      folder_id    = f.folder_id
+      display_name = f.display_name
+    }
+  }
 }
 
 output "subfolders" {
-  description = "Second-level google_folder resources, keyed by `<parent>/<child>`."
-  value       = google_folder.subfolders
+  description = "Second-level folders, keyed by `<parent>/<child>` (`{ id, name, folder_id, display_name, parent }`)."
+  value = {
+    for k, f in google_folder.subfolders : k => {
+      id           = f.id
+      name         = f.name
+      folder_id    = f.folder_id
+      display_name = f.display_name
+      parent       = f.parent
+    }
+  }
 }
 
 output "folder_ids" {
   description = "Flat map of all top-level (`<name>`) and second-level (`<parent>/<child>`) folder resource names (`folders/<id>`)."
   value       = local.all_folder_names
+}
+
+output "folder_numbers" {
+  description = "Flat map of all top-level (`<name>`) and second-level (`<parent>/<child>`) numeric folder IDs (without the `folders/` prefix)."
+  value       = local.all_folder_numbers
 }
 
 output "tag_keys" {
@@ -89,9 +109,4 @@ output "log_sinks" {
       writer_identity = v.writer_identity
     }
   }
-}
-
-output "metadata_export_object" {
-  description = "GCS object path (`gs://<bucket>/<name>`) of the exported metadata JSON, or null when metadata_export is null."
-  value       = var.metadata_export == null ? null : "gs://${google_storage_bucket_object.metadata[0].bucket}/${google_storage_bucket_object.metadata[0].name}"
 }
