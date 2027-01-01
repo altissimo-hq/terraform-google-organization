@@ -8,6 +8,11 @@ output "terraform_project" {
   value       = var.create_terraform_project ? module.terraform[0] : null
 }
 
+output "terraform_state_bucket" {
+  description = "Name of the Terraform state bucket, or null when create_terraform_project is false"
+  value       = var.create_terraform_project ? google_storage_bucket.terraform[0].name : null
+}
+
 output "folders" {
   description = "Top-level folders, keyed by name (map of folder objects)"
   value       = module.folders.folders

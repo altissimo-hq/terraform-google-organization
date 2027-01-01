@@ -25,7 +25,7 @@ provider "google" {
 
 module "organization" {
   source  = "altissimo-hq/organization/google"
-  version = "~> 3.0"
+  version = "~> 4.0"
 
   billing_account = "000000-000000-000000"
   domain          = "example.com"
@@ -46,7 +46,15 @@ module "organization" {
 * **The defaults create a lot.** `groups` defaults to a set of `gcp-*` groups (each owned by `admin_user`) and `projects` to shared VPC host, logging and monitoring projects in a `Common` folder. Set `groups`, `folders` and `projects` explicitly; with `folders = {}`, also set `projects = {}` or give each project no `parent_folder`.
 * **Project IAM is left alone by default.** Each entry in `projects` takes an optional `iam_policy`, passed to the [project module](https://registry.terraform.io/modules/altissimo-hq/project/google). `null` (the default) leaves the project's IAM policy alone; a map, even `{}`, replaces every binding on the project.
 * **Upgrading from 2.x:** 2.x created `projects` with an authoritative, empty IAM policy. On 3.0.0, each of those projects plans to **destroy** `google_project_iam_policy`. **Don't apply that plan:** destroying it sets an empty IAM policy on the project, which removes every binding and locks out anyone without organization-level access. Before the first 3.0.0 apply, either set `iam_policy = {}` on each project to keep today's behavior, or, to stop managing it and leave the live policy as it is, run `terraform state rm 'module.<name>.module.project["<key>"].google_project_iam_policy.project[0]'` for each project. The Terraform project (`create_terraform_project`) keeps its authoritative policy and plans no IAM change.
-* **`create_terraform_project = true`** creates a `<project_prefix>-terraform` project with a `terraform` service account that owns every group, a state bucket, and a key for that service account stored in Secret Manager (`terraform-sa-key`).
+* **`create_terraform_project = true`** creates a `<project_prefix>-terraform` project with a `terraform` service account (owning every group and granted `roles/storage.objectAdmin` on the project) and a hardened state bucket (`uniform_bucket_level_access = true`, `public_access_prevention = "enforced"`, versioning enabled, retaining the last 10 noncurrent versions; location defaults to `US` via `terraform_state_bucket_location`). No service account key is created; use service account impersonation instead.
+* **Impersonating the `terraform` service account:** `roles/iam.serviceAccountTokenCreator` on the Terraform project is granted to `admin_user` plus `terraform_impersonators` (when `null`, `group:gcp-organization-admins@<domain>` is included automatically if `"gcp-organization-admins"` is in `groups`; set `terraform_impersonators = []` to allow only `admin_user`).
+  * **Local runs:** run the first bootstrap apply with your user credentials (ADC), then configure `impersonate_service_account = "terraform@<project_prefix>-terraform.iam.gserviceaccount.com"` in your `google` provider (or export `GOOGLE_IMPERSONATE_SERVICE_ACCOUNT`) and point your `backend "gcs"` block at the `terraform_state_bucket` output.
+  * **CI runs:** prefer Workload Identity Federation and add the CI workload principal (for example `principalSet://iam.googleapis.com/projects/...`) to `terraform_impersonators`.
+* **Upgrading from 3.x (v4.0.0):**
+  * Applying `v4.0.0` with `create_terraform_project = true` **destroys** `google_service_account_key.terraform`, `google_secret_manager_secret.terraform_sa_key`, and its secret version, and disables `secretmanager.googleapis.com` on the Terraform project. Migrate anything reading `terraform-sa-key` to service account impersonation (or Workload Identity Federation) **before** applying.
+  * The state bucket is updated in place to enable `uniform_bucket_level_access`, `public_access_prevention = "enforced"`, versioning, and a 10-version noncurrent lifecycle rule.
+  * `group:gcp-organization-admins@<domain>` is granted `roles/iam.serviceAccountTokenCreator` on the Terraform project by default when `"gcp-organization-admins"` is in `groups` (set `terraform_impersonators = []` to keep only `admin_user`), and the `terraform` service account is granted `roles/storage.objectAdmin` on the Terraform project.
+  * Configs with `create_terraform_project = false` plan **no changes**.
 
 <!-- BEGIN_TF_DOCS -->
 ## Requirements
@@ -78,9 +86,6 @@ module "organization" {
 | [google_cloud_identity_group_membership.admin](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/cloud_identity_group_membership) | resource |
 | [google_cloud_identity_group_membership.terraform](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/cloud_identity_group_membership) | resource |
 | [google_organization_iam_policy.org](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/organization_iam_policy) | resource |
-| [google_secret_manager_secret.terraform_sa_key](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/secret_manager_secret) | resource |
-| [google_secret_manager_secret_version.terraform_sa_key](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/secret_manager_secret_version) | resource |
-| [google_service_account_key.terraform](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/service_account_key) | resource |
 | [google_storage_bucket.terraform](https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/storage_bucket) | resource |
 | [google_iam_policy.org](https://registry.terraform.io/providers/hashicorp/google/latest/docs/data-sources/iam_policy) | data source |
 | [google_organization.org](https://registry.terraform.io/providers/hashicorp/google/latest/docs/data-sources/organization) | data source |
@@ -101,6 +106,8 @@ module "organization" {
 | <a name="input_project_name_prefix"></a> [project\_name\_prefix](#input\_project\_name\_prefix) | Project Display Name prefix (e.g. 'Company Name') | `string` | `null` | no |
 | <a name="input_project_prefix"></a> [project\_prefix](#input\_project\_prefix) | Project ID prefix (e.g. 'company-name') | `string` | n/a | yes |
 | <a name="input_projects"></a> [projects](#input\_projects) | Projects to create, keyed by name. parent\_folder is a key of folders (null puts the<br/>project under the organization). iam\_policy is passed to the project module: null (the<br/>default) leaves the project's IAM policy alone; a map, even {}, makes it authoritative. | <pre>map(object({<br/>    parent_folder = optional(string)<br/>    iam_policy    = optional(map(list(string)))<br/>  }))</pre> | <pre>{<br/>  "logging": {<br/>    "parent_folder": "Common"<br/>  },<br/>  "monitoring-dev": {<br/>    "parent_folder": "Common"<br/>  },<br/>  "monitoring-nonprod": {<br/>    "parent_folder": "Common"<br/>  },<br/>  "monitoring-prod": {<br/>    "parent_folder": "Common"<br/>  },<br/>  "vpc-host-dev": {<br/>    "parent_folder": "Common"<br/>  },<br/>  "vpc-host-nonprod": {<br/>    "parent_folder": "Common"<br/>  },<br/>  "vpc-host-prod": {<br/>    "parent_folder": "Common"<br/>  }<br/>}</pre> | no |
+| <a name="input_terraform_impersonators"></a> [terraform\_impersonators](#input\_terraform\_impersonators) | IAM principals granted roles/iam.serviceAccountTokenCreator on the Terraform project (in addition to admin\_user). When null (the default), group:gcp-organization-admins@<domain> is included automatically if "gcp-organization-admins" is in var.groups. Set to [] to allow only admin\_user. | `list(string)` | `null` | no |
+| <a name="input_terraform_state_bucket_location"></a> [terraform\_state\_bucket\_location](#input\_terraform\_state\_bucket\_location) | Location for the Terraform state bucket when create\_terraform\_project is true (e.g. "US", "EU", or a region like "us-central1"). | `string` | `"US"` | no |
 
 ## Outputs
 
@@ -112,6 +119,7 @@ module "organization" {
 | <a name="output_org"></a> [org](#output\_org) | Google Organization Resource |
 | <a name="output_projects"></a> [projects](#output\_projects) | Shared projects, keyed by name (map of objects with project\_id, number and name) |
 | <a name="output_terraform_project"></a> [terraform\_project](#output\_terraform\_project) | Terraform Project Module |
+| <a name="output_terraform_state_bucket"></a> [terraform\_state\_bucket](#output\_terraform\_state\_bucket) | Name of the Terraform state bucket, or null when create\_terraform\_project is false |
 <!-- END_TF_DOCS -->
 
 ## Using this module with an AI agent
