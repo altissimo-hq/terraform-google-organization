@@ -179,3 +179,15 @@ variable "projects" {
     }
   }
 }
+
+variable "terraform_impersonators" {
+  description = "IAM principals granted roles/iam.serviceAccountTokenCreator on the Terraform project (in addition to admin_user). When null (the default), group:gcp-organization-admins@<domain> is included automatically if \"gcp-organization-admins\" is in var.groups. Set to [] to allow only admin_user."
+  type        = list(string)
+  default     = null
+}
+
+variable "terraform_state_bucket_location" {
+  description = "Location for the Terraform state bucket when create_terraform_project is true (e.g. \"US\", \"EU\", or a region like \"us-central1\")."
+  type        = string
+  default     = "US"
+}

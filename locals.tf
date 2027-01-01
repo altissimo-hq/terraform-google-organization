@@ -21,6 +21,18 @@ locals {
     local.domain_iam_policy_map,
     local.group_iam_policy_map,
   ))
+
+  # Principals allowed to impersonate the terraform service account
+  terraform_impersonators = distinct(concat(
+    ["user:${var.admin_user}@${var.domain}"],
+    var.terraform_impersonators != null
+    ? var.terraform_impersonators
+    : (
+      contains(keys(var.groups), "gcp-organization-admins")
+      ? ["group:${google_cloud_identity_group.groups["gcp-organization-admins"].group_key[0].id}"]
+      : []
+    ),
+  ))
 }
 
 output "iam_policy_bindings" {

@@ -9,9 +9,7 @@ module "terraform" {
   org_id          = data.google_organization.org.org_id
 
   iam_policy = {
-    "roles/iam.serviceAccountTokenCreator" = [
-      "user:${var.admin_user}@${var.domain}",
-    ],
+    "roles/iam.serviceAccountTokenCreator" = local.terraform_impersonators
     "roles/owner" = [
       "user:${var.admin_user}@${var.domain}",
     ]
@@ -25,12 +23,14 @@ module "terraform" {
   service_accounts = {
     "terraform" = {
       display_name = "Terraform Service Account"
+      roles = [
+        "roles/storage.objectAdmin",
+      ]
     }
   }
 
   services = [
     "cloudidentity.googleapis.com",
-    "secretmanager.googleapis.com",
   ]
 }
 
