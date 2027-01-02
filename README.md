@@ -103,7 +103,40 @@ module "organization" {
 }
 ```
 
-See [examples/basic](examples/basic/main.tf) and [examples/full](examples/full/main.tf) for complete configurations.
+See [examples/basic](examples/basic/main.tf), [examples/full](examples/full/main.tf), and [examples/presets](examples/presets/main.tf) for complete configurations.
+
+## Presets submodule
+
+To avoid copy-pasting the enterprise-foundation policy baseline, standard `gcp-*` IAM role map, audit configs, or `environment` tag across multiple organizations, compose the data-only [`modules/presets`](modules/presets/README.md) submodule (zero providers, zero resources, zero state):
+
+```hcl
+module "presets" {
+  source  = "altissimo-hq/organization/google//modules/presets"
+  version = "~> 5.0"
+
+  org_policy_overrides = {
+    "iam.disableServiceAccountKeyCreation" = {
+      "projects/example-gam" = { enforce = false }
+    }
+  }
+
+  extra_iam_policy = {
+    "roles/resourcemanager.organizationAdmin" = ["user:admin@DOMAIN"]
+  }
+}
+
+module "organization" {
+  source  = "altissimo-hq/organization/google"
+  version = "~> 5.0"
+
+  domain                   = "example.com"
+  iam_policy               = module.presets.iam_policy_gcp_groups
+  audit_configs            = module.presets.audit_configs_all_services
+  org_policies             = merge(module.presets.org_policies_baseline, module.presets.org_policies_strict_dry_run)
+  tags                     = module.presets.tags_environment
+  session_control_bindings = module.presets.session_control_exempt
+}
+```
 
 ## Things to know
 
